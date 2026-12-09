@@ -15,7 +15,11 @@
     "verify:release:local": "node ./scripts/verify-release.js --target local",
     "verify:release:prod": "node ./scripts/verify-release.js --target production",
     "test:puppeteer": "node ./scripts/verify-release.js --only routes",
-    "test:meta": "node ./scripts/verify-release.js --only meta"
+    "test:meta": "node ./scripts/verify-release.js --only meta",
+    "test:syncfusion": "playwright test --config=playwright.syncfusion.config.js",
+    "test:syncfusion:smoke": "playwright test --config=playwright.syncfusion.config.js --grep @smoke",
+    "test:syncfusion:report": "playwright show-report playwright-report/syncfusion",
+    "test:syncfusion:production": "playwright test --config=playwright.syncfusion.production.config.js"
   },
   "dependencies": {
     "@heroicons/react": "^2.2.0",
@@ -48,6 +52,7 @@
     "zod": "^4.2.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@vitejs/plugin-react": "^4.2.1",
     "autoprefixer": "^10.4.16",
     "firebase-admin": "^13.6.0",
