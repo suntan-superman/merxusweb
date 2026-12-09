@@ -51,8 +51,11 @@ test('restaurant bookings renders real Scheduler appointments and supports date 
   await expect(scheduler.locator('.e-month-view')).toBeVisible();
   await scheduler.getByRole('button', { name: 'Agenda' }).click();
   await expect(scheduler.locator('.e-table-wrap.e-agenda-view')).toBeVisible();
+  await scheduler.getByRole('button', { name: 'Next' }).click();
+  await expect(range).not.toHaveText(initialRange);
   await scheduler.getByRole('button', { name: 'Today' }).click();
-  await expect(scheduler.locator('.e-table-wrap.e-agenda-view')).toBeVisible();
+  await expect.poll(() => scheduler.evaluate(element => element.ej2_instances[0].selectedDate.toDateString()))
+    .toBe(await page.evaluate(() => new Date().toDateString()));
   expect(pageErrors).toEqual([]);
 });
 
@@ -84,6 +87,33 @@ test('estate showings DataGrid loads records, sorts, searches and pages actual a
   await search.fill('');
   await search.press('Enter');
   await expect(grid.locator('.e-row')).toHaveCount(25);
+
+  await propertyHeader.locator('.e-filtermenudiv').click();
+  const filter = page.locator('.e-excelfilter');
+  await expect(filter).toBeVisible();
+  await filter.getByRole('checkbox', { name: 'Select All' }).click();
+  await filter.getByText('PW-SFQA-17 Example Street', { exact: true }).click();
+  await expect(filter.getByRole('button', { name: 'OK', exact: true })).toBeEnabled();
+  await filter.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(grid.locator('.e-row')).toHaveCount(1);
+  await expect(grid.getByText('PW-SFQA-17 Example Street')).toBeVisible();
+
+  await page.reload();
+  const resizeHeader = grid.getByRole('columnheader', { name: 'Property' });
+  await resizeHeader.hover();
+  const resizeHandle = resizeHeader.locator('.e-rhandler');
+  const resizeBox = await resizeHandle.boundingBox();
+  expect(resizeBox).not.toBeNull();
+  await page.mouse.move(resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resizeBox.x + resizeBox.width / 2 + 45, resizeBox.y + resizeBox.height / 2);
+  await page.mouse.up();
+  const savedWidth = await page.evaluate(() => Number.parseFloat(JSON.parse(localStorage.getItem('merxus_estate_showings_grid_columns') || '{}').formattedAddress));
+  expect(savedWidth).toBeGreaterThan(0);
+  await page.reload();
+  const restoredWidth = await grid.getByRole('columnheader', { name: 'Property' }).evaluate(element => element.getBoundingClientRect().width);
+  expect(Math.abs(restoredWidth - savedWidth)).toBeLessThanOrEqual(2);
+
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     grid.getByRole('button', { name: 'Excel Export' }).click(),
