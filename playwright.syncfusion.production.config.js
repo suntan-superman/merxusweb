@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const baseURL = process.env.SYNCFUSION_PRODUCTION_URL || 'https://app.merxus.ai';
+const baseURL = process.env.SYNCFUSION_PRODUCTION_URL || 'https://merxus-f0872.web.app';
 
 export default defineConfig({
   testDir: './tests/e2e/syncfusion',
