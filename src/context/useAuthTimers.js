@@ -1,153 +1,128 @@
-/**
- * Inactivity timer hook - monitors user activity and handles auto-logout
- */
-import { useRef, useCallback, useEffect } from 'react';
-import { signOut } from 'firebase/auth';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ACTIVITY_EVENTS, ENABLE_INACTIVITY_TIMEOUT, TOKEN_REFRESH_INTERVAL } from './authConstants';
+import { ACTIVITY_STORAGE_KEY, getInactivityState, readLastActivity, writeLastActivity } from './inactivitySession';
 import { auth } from '../firebase/config';
-import { INACTIVITY_TIMEOUT, ACTIVITY_EVENTS, ENABLE_INACTIVITY_TIMEOUT } from './authConstants';
 
-/**
- * Hook to manage inactivity-based auto-logout
- * @param {boolean} isAuthenticated - Whether user is logged in
- * @returns {Object} Timer control functions
- */
-export function useInactivityTimer(isAuthenticated) {
-  const inactivityTimerRef = useRef(null);
-  const activityListenersRef = useRef([]);
+export function useInactivityTimer(user, onTimeout) {
+  const [warningDeadline, setWarningDeadline] = useState(null);
+  const [secondsRemaining, setSecondsRemaining] = useState(0);
   const lastActivityRef = useRef(Date.now());
+  const warningRef = useRef(false);
+  const signingOutRef = useRef(false);
+  const timeoutRef = useRef(onTimeout);
 
-  // Handle user activity - reset inactivity timer
-  const handleActivity = useCallback(() => {
-    lastActivityRef.current = Date.now();
-    
-    // Reset the inactivity timer on any activity
-    if (inactivityTimerRef.current) {
-      clearTimeout(inactivityTimerRef.current);
-      inactivityTimerRef.current = setTimeout(async () => {
-        console.log('Inactivity timeout reached. Logging out...');
-        await signOut(auth);
-      }, INACTIVITY_TIMEOUT);
-    }
-  }, []);
+  useEffect(() => { timeoutRef.current = onTimeout; }, [onTimeout]);
 
-  // Set up inactivity monitoring
-  const setupTimer = useCallback(() => {
-    if (!ENABLE_INACTIVITY_TIMEOUT) return;
-
-    // Clear existing timer
-    if (inactivityTimerRef.current) {
-      clearTimeout(inactivityTimerRef.current);
-    }
-
-    // Set up new timer
-    inactivityTimerRef.current = setTimeout(async () => {
-      console.log('Inactivity timeout reached. Logging out...');
-      await signOut(auth);
-    }, INACTIVITY_TIMEOUT);
-
-    // Track user activity - only add listeners once
-    if (activityListenersRef.current.length === 0) {
-      ACTIVITY_EVENTS.forEach((event) => {
-        const handler = handleActivity;
-        window.addEventListener(event, handler, { passive: true });
-        activityListenersRef.current.push({ event, handler });
-      });
-    }
-  }, [handleActivity]);
-
-  // Clear inactivity monitoring
-  const clearTimer = useCallback(() => {
-    if (inactivityTimerRef.current) {
-      clearTimeout(inactivityTimerRef.current);
-      inactivityTimerRef.current = null;
-    }
-    
-    // Remove activity listeners
-    activityListenersRef.current.forEach(({ event, handler }) => {
-      window.removeEventListener(event, handler);
+  const expireSession = useCallback(() => {
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    Promise.resolve().then(() => timeoutRef.current()).catch((error) => {
+      console.error('Inactivity sign-out failed:', error);
+    }).finally(() => {
+      if (auth.currentUser?.uid === user?.uid) signingOutRef.current = false;
     });
-    activityListenersRef.current = [];
-  }, []);
+  }, [user?.uid]);
 
-  // Auto-manage timer based on auth state
-  useEffect(() => {
-    if (isAuthenticated && ENABLE_INACTIVITY_TIMEOUT) {
-      setupTimer();
-    } else {
-      clearTimer();
+  const staySignedIn = useCallback(() => {
+    if (!user?.uid || signingOutRef.current) return;
+    const storedAt = readLastActivity(user.uid);
+    if (storedAt && storedAt > lastActivityRef.current) lastActivityRef.current = storedAt;
+    const state = getInactivityState(lastActivityRef.current);
+    if (state.phase === 'expired') {
+      expireSession();
+      return;
     }
+    const now = Date.now();
+    lastActivityRef.current = now;
+    writeLastActivity(user.uid, now);
+    warningRef.current = false;
+    setWarningDeadline(null);
+    setSecondsRemaining(0);
+  }, [user?.uid, expireSession]);
+
+  useEffect(() => {
+    if (!ENABLE_INACTIVITY_TIMEOUT || !user?.uid) {
+      warningRef.current = false;
+      setWarningDeadline(null);
+      setSecondsRemaining(0);
+      return undefined;
+    }
+
+    const uid = user.uid;
+    signingOutRef.current = false;
+    const stored = readLastActivity(uid);
+    lastActivityRef.current = stored || Date.now();
+    if (!stored) writeLastActivity(uid, lastActivityRef.current);
+
+    const check = () => {
+      if (signingOutRef.current) return;
+      const storedAt = readLastActivity(uid);
+      if (storedAt && storedAt > lastActivityRef.current) lastActivityRef.current = storedAt;
+      const state = getInactivityState(lastActivityRef.current);
+      if (state.phase === 'expired') {
+        expireSession();
+      } else if (state.phase === 'warning') {
+        warningRef.current = true;
+        setWarningDeadline(state.deadline);
+        setSecondsRemaining(Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000)));
+      } else if (warningRef.current) {
+        warningRef.current = false;
+        setWarningDeadline(null);
+        setSecondsRemaining(0);
+      }
+    };
+
+    const onActivity = (event) => {
+      if (!event.isTrusted || document.visibilityState === 'hidden' || signingOutRef.current) return;
+      if (getInactivityState(lastActivityRef.current).phase !== 'active') {
+        check();
+        return;
+      }
+      const now = Date.now();
+      if (now - lastActivityRef.current < 10000) return;
+      lastActivityRef.current = now;
+      writeLastActivity(uid, now);
+    };
+    const onStorage = (event) => {
+      if (event.key === ACTIVITY_STORAGE_KEY) check();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') check();
+    };
+
+    ACTIVITY_EVENTS.forEach((event) => window.addEventListener(event, onActivity, { passive: true }));
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', onVisible);
+    const interval = window.setInterval(check, 1000);
+    check();
 
     return () => {
-      clearTimer();
+      window.clearInterval(interval);
+      ACTIVITY_EVENTS.forEach((event) => window.removeEventListener(event, onActivity));
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [isAuthenticated, setupTimer, clearTimer]);
+  }, [user?.uid, expireSession]);
 
-  return {
-    setupTimer,
-    clearTimer,
-    lastActivity: lastActivityRef,
-  };
+  return { warningDeadline, secondsRemaining, staySignedIn };
 }
 
-/**
- * Hook to manage periodic token refresh
- * @param {Object} user - Firebase user
- * @param {Function} refreshFn - Function to refresh token
- * @param {number} interval - Refresh interval in ms
- * @returns {Object} Timer control functions
- */
-export function useTokenRefreshTimer(user, refreshFn, interval) {
-  const timerRef = useRef(null);
+export function useTokenRefreshTimer(user, refreshFn, interval = TOKEN_REFRESH_INTERVAL) {
+  const refreshRef = useRef(refreshFn);
+  useEffect(() => { refreshRef.current = refreshFn; }, [refreshFn]);
 
-  const setupTimer = useCallback(() => {
-    // Clear existing timer
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-    }
-
-    if (!user) return;
-
-    // Refresh token periodically
-    timerRef.current = setInterval(async () => {
-      if (user && auth.currentUser) {
-        console.log('Periodic token refresh triggered...');
-        try {
-          const success = await refreshFn();
-          if (!success) {
-            console.warn('Periodic token refresh failed, but keeping user logged in');
-          }
-        } catch (error) {
-          console.error('Error in periodic token refresh:', error);
-        }
-      } else {
-        console.log('No user for periodic refresh, clearing interval');
-        clearTimer();
+  useEffect(() => {
+    if (!user) return undefined;
+    const timer = window.setInterval(async () => {
+      if (!auth.currentUser) return;
+      try {
+        await refreshRef.current();
+      } catch (error) {
+        console.error('Periodic token refresh failed:', error);
       }
     }, interval);
-  }, [user, refreshFn, interval]);
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  // Auto-manage timer based on user
-  useEffect(() => {
-    if (user) {
-      setupTimer();
-    } else {
-      clearTimer();
-    }
-
-    return () => {
-      clearTimer();
-    };
-  }, [user, setupTimer, clearTimer]);
-
-  return {
-    setupTimer,
-    clearTimer,
-  };
+    return () => window.clearInterval(timer);
+  }, [user?.uid, interval]);
 }

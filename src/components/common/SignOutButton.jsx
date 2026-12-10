@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { signOut } from 'firebase/auth';
 import { auth } from '../../firebase/config';
+import { saveAutoLogoutEmail } from '../../utils/loginPreferences';
 
 const SIGN_OUT_CONFIRM_SKIP_KEY = 'merxus.signOut.skipConfirmation';
 
@@ -22,6 +23,7 @@ export default function SignOutButton({
       if (skipNextTime && typeof window !== 'undefined') {
         window.localStorage.setItem(SIGN_OUT_CONFIRM_SKIP_KEY, 'true');
       }
+      saveAutoLogoutEmail(auth.currentUser?.email);
       await signOut(auth);
       onSignedOut?.();
       navigate(navigateTo);

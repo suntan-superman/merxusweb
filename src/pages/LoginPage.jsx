@@ -1,18 +1,23 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom';
-import { signInWithEmailAndPassword, sendPasswordResetEmail, confirmPasswordReset, verifyPasswordResetCode, OAuthProvider, signInWithRedirect, getRedirectResult, signOut as firebaseSignOut } from 'firebase/auth';
+import { signInWithEmailAndPassword, signInWithCustomToken, sendPasswordResetEmail, confirmPasswordReset, verifyPasswordResetCode, OAuthProvider, signInWithRedirect, getRedirectResult, signOut as firebaseSignOut } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
 import { resendInvitationEmail } from '../api/voice';
 import apiClient from '../api/client';
 import { getEmailSignInMethods, getSignInMethodInfo } from '../utils/authProviders';
 import { getPostLoginPath, hasMerxusTenantClaims, isSupportConsoleAccount } from '../utils/accountRouting';
-import { clearRememberedLoginEmail, getRememberedLoginEmail, saveRememberedLoginEmail } from '../utils/loginPreferences';
+import { clearAutoLogoutEmail, clearRememberedLoginEmail, getAutoLogoutEmail, getRememberedLoginEmail, saveRememberedLoginEmail } from '../utils/loginPreferences';
+import { sendLoginOtp, verifyLoginOtp } from '../api/otp';
+import { writeLastActivity } from '../context/inactivitySession';
 
 export default function LoginPage() {
-  const [email, setEmail] = useState(() => getRememberedLoginEmail());
+  const [email, setEmail] = useState(() => getAutoLogoutEmail() || getRememberedLoginEmail());
   const [rememberEmail, setRememberEmail] = useState(() => Boolean(getRememberedLoginEmail()));
   const [password, setPassword] = useState('');
+  const [otpRequested, setOtpRequested] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpMessage, setOtpMessage] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -32,6 +37,7 @@ export default function LoginPage() {
   const [accountNotFoundProvider, setAccountNotFoundProvider] = useState('email');
   const [accountNotFoundCountdown, setAccountNotFoundCountdown] = useState(3);
   const lastProviderCheckRef = useRef('');
+  const appliedPrefillRef = useRef('');
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -172,6 +178,7 @@ export default function LoginPage() {
           }
 
           await result.user.getIdToken(true);
+          writeLastActivity(result.user.uid, Date.now());
         }
       } catch (err) {
         if (!isMounted) return;
@@ -292,6 +299,8 @@ export default function LoginPage() {
       // With Firebase email-enumeration protection, this check can return no methods
       // for valid accounts. Attempt sign-in regardless.
       const userCredential = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+      writeLastActivity(userCredential.user.uid, Date.now());
+      clearAutoLogoutEmail();
       if (rememberEmail) {
         saveRememberedLoginEmail(normalizedEmail);
       } else {
@@ -316,6 +325,55 @@ export default function LoginPage() {
         return;
       }
       setError(getErrorMessage(err.code));
+      setLoading(false);
+    }
+  };
+
+  const handleSendLoginOtp = async () => {
+    const normalizedEmail = (email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError('Enter your email address first.');
+      return;
+    }
+    setError('');
+    setOtpMessage('');
+    setLoading(true);
+    try {
+      await sendLoginOtp({ email: normalizedEmail });
+      setOtpRequested(true);
+      setOtpCode('');
+      setOtpMessage('If this email has a Merxus account, a sign-in code has been sent. The code expires in 10 minutes.');
+    } catch (err) {
+      setError(err?.response?.status === 429
+        ? 'Please wait before requesting another code.'
+        : 'Could not send a sign-in code right now. You can still use your password.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyLoginOtp = async () => {
+    if (!/^\d{6}$/.test(otpCode.trim())) {
+      setError('Enter the six-digit code from your email.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      const normalizedEmail = (email || '').trim().toLowerCase();
+      const result = await verifyLoginOtp({ email: normalizedEmail, code: otpCode.trim() });
+      if (!result?.customToken) throw new Error('Missing sign-in token');
+      const credential = await signInWithCustomToken(auth, result.customToken);
+      writeLastActivity(credential.user.uid, Date.now());
+      clearAutoLogoutEmail();
+      if (rememberEmail) saveRememberedLoginEmail(normalizedEmail);
+      else clearRememberedLoginEmail();
+      await credential.user.getIdToken(true);
+      setOtpCode('');
+      setOtpMessage('');
+    } catch {
+      setError('That code could not be used. Check it or request a new one.');
+    } finally {
       setLoading(false);
     }
   };
@@ -528,11 +586,12 @@ export default function LoginPage() {
 
   // Pre-fill email if provided (must be before early returns per Rules of Hooks)
   useEffect(() => {
-    if (prefillEmail && !email && !showPasswordSetup) {
+    if (prefillEmail && appliedPrefillRef.current !== prefillEmail && !showPasswordSetup) {
+      appliedPrefillRef.current = prefillEmail;
       setEmail(prefillEmail);
       updateProviderHint(prefillEmail, { force: true });
     }
-  }, [prefillEmail, email, showPasswordSetup]);
+  }, [prefillEmail, showPasswordSetup]);
 
   // Show loading while checking auth state or redirecting
   if (authLoading || (user && !userClaims)) {
@@ -803,6 +862,9 @@ export default function LoginPage() {
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
+                    setOtpRequested(false);
+                    setOtpCode('');
+                    setOtpMessage('');
                     setResetProviderHint('');
                   }}
                   className="input-field"
@@ -881,7 +943,7 @@ export default function LoginPage() {
                     id="password"
                     name="password"
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
+                    autoComplete="current-password"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -919,7 +981,10 @@ export default function LoginPage() {
                     onChange={(event) => {
                       const shouldRemember = event.target.checked;
                       setRememberEmail(shouldRemember);
-                      if (!shouldRemember) clearRememberedLoginEmail();
+                      if (!shouldRemember) {
+                        clearRememberedLoginEmail();
+                        clearAutoLogoutEmail();
+                      }
                     }}
                     className="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-slate-600 dark:bg-slate-800"
                   />
@@ -950,6 +1015,24 @@ export default function LoginPage() {
               >
                 {loading ? 'Signing in...' : 'Sign in'}
               </button>
+
+              <div className="rounded-lg border border-gray-200 p-4 dark:border-slate-700">
+                <p className="text-sm font-medium text-gray-800 dark:text-slate-200">Prefer a code?</p>
+                <p className="mt-1 text-xs text-gray-600 dark:text-slate-400">We can email a one-time sign-in code to the address above.</p>
+                {otpMessage ? <p className="mt-2 text-sm text-green-700 dark:text-green-300" role="status">{otpMessage}</p> : null}
+                {otpRequested ? (
+                  <div className="mt-3 space-y-3">
+                    <label htmlFor="login-otp" className="block text-sm font-medium text-gray-700 dark:text-slate-200">Six-digit code</label>
+                    <input id="login-otp" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={otpCode} onChange={(event) => setOtpCode(event.target.value.replace(/\D/g, '').slice(0, 6))} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void handleVerifyLoginOtp(); } }} className="input-field" />
+                    <div className="flex flex-wrap gap-3">
+                      <button type="button" onClick={handleVerifyLoginOtp} disabled={loading} className="btn-primary">{loading ? 'Verifying...' : 'Sign in with code'}</button>
+                      <button type="button" onClick={handleSendLoginOtp} disabled={loading} className="text-sm text-primary-600 hover:text-primary-500 disabled:opacity-50">Send a new code</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" onClick={handleSendLoginOtp} disabled={loading} className="mt-3 text-sm font-semibold text-primary-600 hover:text-primary-500 disabled:opacity-50">Email me a sign-in code</button>
+                )}
+              </div>
 
               <div className="flex items-center gap-3">
                 <div className="flex-1 h-px bg-gray-200 dark:bg-slate-700" />

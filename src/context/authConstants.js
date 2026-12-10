@@ -2,8 +2,9 @@
  * Authentication constants
  */
 
-// Inactivity timeout: 1 hour (in milliseconds)
+// Warn after 30 minutes idle, then allow 30 minutes to respond.
 export const INACTIVITY_TIMEOUT = 60 * 60 * 1000;
+export const INACTIVITY_WARNING_BEFORE = 30 * 60 * 1000;
 
 // Token refresh interval: 50 minutes (tokens expire after 1 hour)
 export const TOKEN_REFRESH_INTERVAL = 50 * 60 * 1000;
@@ -12,16 +13,15 @@ export const TOKEN_REFRESH_INTERVAL = 50 * 60 * 1000;
 export const AUTH_LOADING_TIMEOUT = null;
 
 // Feature flags
-export const ENABLE_INACTIVITY_TIMEOUT = false; // Set to true to re-enable
+export const ENABLE_INACTIVITY_TIMEOUT = true;
 
 // Activity events to track for inactivity detection
 export const ACTIVITY_EVENTS = [
-  'mousedown',
-  'mousemove',
-  'keypress',
-  'scroll',
+  'pointerdown',
+  'pointermove',
+  'keydown',
+  'wheel',
   'touchstart',
-  'click',
 ];
 
 // Critical auth errors that should force logout

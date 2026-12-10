@@ -183,7 +183,7 @@ export async function createOffice(req: Request, res: Response): Promise<void> {
       // Use v1 config
       try {
         const config = (functionsV1 as any).config();
-        sendGridApiKey = config?.sendgrid?.api_key || process.env.SENDGRID_API_KEY;
+        sendGridApiKey = process.env.SENDGRID_API_KEY || config?.sendgrid?.api_key;
       } catch (configError: any) {
         // Config might not be available in this context, fall back to env var
         sendGridApiKey = process.env.SENDGRID_API_KEY;
@@ -723,7 +723,7 @@ export async function createAgent(req: Request, res: Response): Promise<void> {
       // Use v1 config
       try {
         const config = (functionsV1 as any).config();
-        sendGridApiKey = config?.sendgrid?.api_key || process.env.SENDGRID_API_KEY;
+        sendGridApiKey = process.env.SENDGRID_API_KEY || config?.sendgrid?.api_key;
       } catch (configError: any) {
         // Config might not be available in this context, fall back to env var
         sendGridApiKey = process.env.SENDGRID_API_KEY;

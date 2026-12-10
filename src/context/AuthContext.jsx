@@ -19,8 +19,10 @@ import { onAuthStateChanged, signOut } from 'firebase/auth';
 
 // Services
 import { refreshTokenAndClaims, getTokenClaims } from './tokenService';
-import { AUTH_LOADING_TIMEOUT, TOKEN_REFRESH_INTERVAL, ENABLE_INACTIVITY_TIMEOUT } from './authConstants';
+import { AUTH_LOADING_TIMEOUT, TOKEN_REFRESH_INTERVAL } from './authConstants';
 import { useInactivityTimer, useTokenRefreshTimer } from './useAuthTimers';
+import { clearLastActivity } from './inactivitySession';
+import { clearAutoLogoutEmail, saveAutoLogoutEmail } from '../utils/loginPreferences';
 import { buildAuthContextValue, buildDebugObject } from './authHelpers';
 
 const AuthContext = createContext(null);
@@ -56,19 +58,23 @@ export function AuthProvider({ children }) {
   // Sign out handler
   const handleSignOut = useCallback(async () => {
     try {
+      saveAutoLogoutEmail(userRef.current?.email);
+      clearLastActivity(userRef.current?.uid);
       await signOut(auth);
     } catch (error) {
       console.error('Error signing out:', error);
     }
   }, []);
 
-  // Inactivity timer (auto-manages based on auth state)
-  const { clearTimer: clearInactivityTimer, setupTimer: setupInactivityTimer } = 
-    useInactivityTimer(!!user && ENABLE_INACTIVITY_TIMEOUT);
+  const handleAutoSignOut = useCallback(async () => {
+    saveAutoLogoutEmail(userRef.current?.email);
+    await signOut(auth);
+  }, []);
+
+  const { warningDeadline, secondsRemaining, staySignedIn } = useInactivityTimer(user, handleAutoSignOut);
 
   // Token refresh timer
-  const { clearTimer: clearTokenRefresh, setupTimer: setupTokenRefresh } = 
-    useTokenRefreshTimer(user, handleRefreshToken, TOKEN_REFRESH_INTERVAL);
+  useTokenRefreshTimer(user, handleRefreshToken, TOKEN_REFRESH_INTERVAL);
 
   // Main auth state listener
   useEffect(() => {
@@ -107,6 +113,7 @@ export function AuthProvider({ children }) {
       }
       
       if (currentUser) {
+        clearAutoLogoutEmail();
         // Skip re-processing if already authenticated with same user
         if (user && user.uid === currentUser.uid && userClaims) {
           console.log('User already authenticated, skipping re-initialization');
@@ -134,24 +141,17 @@ export function AuthProvider({ children }) {
           if (result.success) {
             // Wait for state update to propagate
             await new Promise(resolve => setTimeout(resolve, 50));
-            
-            if (ENABLE_INACTIVITY_TIMEOUT) {
-              setupInactivityTimer();
-            }
-            setupTokenRefresh();
             setNeedsOnboarding(false);
             setLoading(false);
             console.log('Auth setup complete');
           } else if (result.needsOnboarding) {
             console.warn('Apple user missing claims. Redirecting to onboarding wizard.');
             setNeedsOnboarding(true);
-            setupTokenRefresh();
             setLoading(false);
           } else if (!result.critical) {
             // Non-critical failure - keep user logged in
             console.warn('Token refresh failed non-critically. User may experience issues.');
             setLoading(false);
-            setupTokenRefresh(); // Try again later
           }
         } catch (error) {
           console.error('Unexpected error in auth flow:', error);
@@ -166,9 +166,6 @@ export function AuthProvider({ children }) {
           } else {
             console.warn('Non-critical auth error, keeping user logged in');
             setLoading(false);
-            if (userClaims) {
-              setupTokenRefresh();
-            }
           }
         }
       } else {
@@ -193,13 +190,13 @@ export function AuthProvider({ children }) {
 
     const clearAuthState = () => {
       console.log('Clearing auth state...');
+      saveAutoLogoutEmail(userRef.current?.email);
+      clearLastActivity(userRef.current?.uid);
       setUser(null);
       userRef.current = null;
       setToken(null);
       setUserClaims(null);
       setNeedsOnboarding(false);
-      clearInactivityTimer();
-      clearTokenRefresh();
       setLoading(false);
       console.log('Logout complete');
     };
@@ -210,8 +207,6 @@ export function AuthProvider({ children }) {
         clearTimeout(loadingTimeout);
       }
       unsubscribe();
-      clearInactivityTimer();
-      clearTokenRefresh();
     };
   }, []); // Empty deps - only run on mount
 
@@ -233,7 +228,26 @@ export function AuthProvider({ children }) {
     }
   }, [user, token, loading, userClaims]);
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={value}>
+    {children}
+    {user && warningDeadline ? (
+      <div className="fixed inset-0 z-[20000] flex items-center justify-center bg-black/70 p-4">
+        <div role="alertdialog" aria-modal="true" aria-labelledby="session-warning-title" aria-describedby="session-warning-description" className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl dark:bg-slate-900">
+          <h2 id="session-warning-title" className="text-xl font-semibold text-slate-900 dark:text-white">Your session is about to end</h2>
+          <p id="session-warning-description" className="mt-3 text-sm text-slate-700 dark:text-slate-200">
+            You have been inactive for 30 minutes. For your security, you will be signed out unless you choose to stay signed in.
+          </p>
+          <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-white" role="timer" aria-live="off">
+            Time remaining: {Math.floor(secondsRemaining / 60)}:{String(secondsRemaining % 60).padStart(2, '0')}
+          </p>
+          <div className="mt-6 flex flex-wrap justify-end gap-3">
+            <button type="button" onClick={handleAutoSignOut} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 dark:border-slate-600 dark:text-slate-100">Sign out now</button>
+            <button type="button" onClick={staySignedIn} autoFocus className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700">Stay signed in</button>
+          </div>
+        </div>
+      </div>
+    ) : null}
+  </AuthContext.Provider>;
 }
 
 export const useAuth = () => {

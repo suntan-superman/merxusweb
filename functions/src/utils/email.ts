@@ -28,7 +28,7 @@ export async function sendEmail(options: EmailOptions): Promise<boolean> {
   try {
     // Use v1 config with type assertion
     const config = (functionsV1 as any).config();
-    sendGridApiKey = config?.sendgrid?.api_key || process.env.SENDGRID_API_KEY;
+    sendGridApiKey = process.env.SENDGRID_API_KEY || config?.sendgrid?.api_key;
     fromEmail = config?.sendgrid?.from_email || 
                  process.env.SENDGRID_FROM_EMAIL || 
                  'noreply@merxus.ai';
@@ -36,13 +36,13 @@ export async function sendEmail(options: EmailOptions): Promise<boolean> {
     // Config might not be available, fall back to env vars
     sendGridApiKey = process.env.SENDGRID_API_KEY;
     fromEmail = process.env.SENDGRID_FROM_EMAIL || 'noreply@merxus.ai';
-    console.log('[Email] Could not access functions.config(), using env vars:', configError.message);
+    console.log('[Email] Using runtime environment configuration');
   }
 
   // If SendGrid is not configured, log and return false
   if (!sendGridApiKey) {
-    console.warn('SendGrid API key not configured. Email not sent to:', options.to);
-    console.warn('Email content:', options.subject);
+    console.warn('SendGrid is not configured');
+    
     return false;
   }
 
@@ -78,15 +78,14 @@ export async function sendEmail(options: EmailOptions): Promise<boolean> {
       };
     }
 
-    await sgMail.default.send(msg);
+    const [response] = await sgMail.default.send(msg);
+    if (!response || !Number.isInteger(response.statusCode) || response.statusCode < 200 || response.statusCode >= 300) return false;
 
-    console.log('Email sent successfully to:', options.to);
+    console.log('Email submission accepted');
     return true;
   } catch (error: any) {
-    console.error('Error sending email:', error);
-    if (error.response) {
-      console.error('SendGrid error details:', error.response.body);
-    }
+    console.error('Mail provider request failed');
+
     return false;
   }
 }
