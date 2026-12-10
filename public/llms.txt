@@ -1,0 +1,13 @@
+# Merxus AI Web Application
+
+> Merxus AI helps small businesses answer inbound calls, capture requests, and coordinate staff follow-up. This website provides account access and setup.
+
+Workspace features depend on the account and configuration. See the public marketing website for product information and examples.
+
+## Public resources
+
+- [Merxus AI](https://merxus.ai/): Public product overview and industry pages.
+- [Hear Merxus](https://merxus.ai/hear-merxus/): Simulated call examples.
+- [Merxus pricing](https://merxus.ai/pricing/): Current public plan information.
+- [Privacy policy](https://merxusllc.com/privacy-policy/): Application privacy information.
+- [Terms of service](https://merxusllc.com/terms-and-conditions/): Application terms.
